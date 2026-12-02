@@ -15,9 +15,17 @@
 
   <!-- ====== 셀 찾기 함수 ====== -->
   <xsl:function name="f:cell-at" as="element(ss:Cell)?">
-    <xsl:param name="row" as="element(ss:Row)"/>
+    <xsl:param name="cells" as="element(ss:Cell)*"/>
     <xsl:param name="n" as="xs:integer"/>
-    <xsl:sequence select="$row/ss:Cell[$n]"/>
+    <xsl:param name="next-column" as="xs:integer"/>
+    <xsl:if test="exists($cells)">
+      <xsl:variable name="cell" select="$cells[1]"/>
+      <xsl:variable name="column" select="if ($cell/@ss:Index)
+        then xs:integer($cell/@ss:Index) else $next-column"/>
+      <xsl:sequence select="if ($column = $n) then $cell
+        else if ($column &lt; $n) then f:cell-at(subsequence($cells, 2), $n, $column + 1)
+        else ()"/>
+    </xsl:if>
   </xsl:function>
 
   <!-- ====== 문자열을 XML fragment로 파싱 ====== -->
@@ -73,24 +81,30 @@
       <conbody>
 
         <!-- 첫 행은 as-is/to-be 헤더이므로 변환 대상에서 제외한다. -->
-        <xsl:for-each select="(//ss:Worksheet)[1]//ss:Table/ss:Row[position() gt 1]">
+        <xsl:variable name="rows" select="(//ss:Worksheet)[1]/ss:Table/ss:Row"/>
+        <xsl:variable name="header" select="$rows[1]/ss:Cell"/>
+        <xsl:variable name="to-be-column" as="xs:integer"
+          select="if (lower-case(normalize-space(f:cell-at($header, 3, 1)/ss:Data)) = 'to-be') then 3
+                  else if (lower-case(normalize-space(f:cell-at($header, 2, 1)/ss:Data)) = 'to-be') then 2
+                  else 3"/>
+        <xsl:for-each select="$rows[position() gt 1]">
 
-          <xsl:variable name="Araw"
-            select="string(f:cell-at(.,1)/ss:Data)"/>
+          <xsl:variable name="old-raw"
+            select="string(f:cell-at(ss:Cell, $to-be-column - 1, 1)/ss:Data)"/>
 
-          <xsl:variable name="Braw"
-            select="string(f:cell-at(.,2)/ss:Data)"/>
+          <xsl:variable name="new-raw"
+            select="string(f:cell-at(ss:Cell, $to-be-column, 1)/ss:Data)"/>
 
-          <xsl:if test="normalize-space($Araw) != '' 
-                        or normalize-space($Braw) != ''">
+          <xsl:if test="normalize-space($old-raw) != ''
+                        or normalize-space($new-raw) != ''">
 
             <p>
               <draft-comment>
-                <xsl:sequence select="f:to-nodes($Araw)"/>
+                <xsl:sequence select="f:to-nodes($old-raw)"/>
               </draft-comment>
 
               <ph outputclass="new">
-                <xsl:sequence select="f:to-nodes($Braw)"/>
+                <xsl:sequence select="f:to-nodes($new-raw)"/>
               </ph>
             </p>
 

@@ -22,20 +22,56 @@ class BerExcelXmlTransformTest {
 
     @Test
     void skipsHeaderAndParsesInlineXmlInsideSentence() throws Exception {
-        Path input = tempDirectory.resolve("excel.xml");
-        Path output = tempDirectory.resolve("output.xml");
-        Files.writeString(input, """
+        Document document = transformExcel("""
                 <?xml version="1.0" encoding="UTF-8"?>
                 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
                         xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
                   <Worksheet ss:Name="Sheet1"><Table>
-                    <Row><Cell><Data ss:Type="String">as-is</Data></Cell>
+                    <Row><Cell/><Cell><Data ss:Type="String">as-is</Data></Cell>
                          <Cell><Data ss:Type="String">to-be</Data></Cell></Row>
-                    <Row><Cell><Data ss:Type="String">Before &amp; after &lt;menucascade&gt;&lt;uicontrol&gt;Menu&lt;/uicontrol&gt;&lt;/menucascade&gt;.</Data></Cell>
+                    <Row><Cell ss:Index="2"><Data ss:Type="String">Before &amp; after &lt;menucascade&gt;&lt;uicontrol&gt;Menu&lt;/uicontrol&gt;&lt;/menucascade&gt;.</Data></Cell>
                          <Cell><Data ss:Type="String">Changed &amp; retained &lt;xref href="target.dita"&gt;Target&lt;/xref&gt;.</Data></Cell></Row>
+                    <Row><Cell><Data ss:Type="String">Ignored A</Data></Cell>
+                         <Cell><Data ss:Type="String">Old B</Data></Cell>
+                         <Cell><Data ss:Type="String">New C</Data></Cell></Row>
                   </Table></Worksheet>
                 </Workbook>
-                """, StandardCharsets.UTF_8);
+                """);
+
+        assertThat(document.getElementsByTagName("p").getLength()).isEqualTo(2);
+        assertThat(document.getElementsByTagName("draft-comment").item(1)
+                .getTextContent()).isEqualTo("Old B");
+        assertThat(document.getElementsByTagName("ph").item(1)
+                .getTextContent()).isEqualTo("New C");
+        assertThat(document.getElementsByTagName("menucascade").getLength()).isEqualTo(1);
+        assertThat(document.getElementsByTagName("uicontrol").getLength()).isEqualTo(1);
+        assertThat(document.getElementsByTagName("xref").getLength()).isEqualTo(1);
+        assertThat(document.getDocumentElement().getTextContent())
+                .contains("Before & after", "Changed & retained")
+                .doesNotContain("as-is", "to-be", "Ignored A");
+    }
+
+    @Test
+    void readsColumnsAAndBWhenToBeHeaderIsInB() throws Exception {
+        Document document = transformExcel("""
+                <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet">
+                  <Worksheet><Table>
+                    <Row><Cell><Data>sentence</Data></Cell><Cell><Data>To-be</Data></Cell></Row>
+                    <Row><Cell><Data>Old A</Data></Cell><Cell><Data>New B</Data></Cell></Row>
+                  </Table></Worksheet>
+                </Workbook>
+                """);
+        assertThat(document.getElementsByTagName("p").getLength()).isEqualTo(1);
+        assertThat(document.getElementsByTagName("draft-comment").item(0)
+                .getTextContent()).isEqualTo("Old A");
+        assertThat(document.getElementsByTagName("ph").item(0)
+                .getTextContent()).isEqualTo("New B");
+    }
+
+    private Document transformExcel(String xml) throws Exception {
+        Path input = tempDirectory.resolve("excel.xml");
+        Path output = tempDirectory.resolve("output.xml");
+        Files.writeString(input, xml, StandardCharsets.UTF_8);
 
         Process process = new ProcessBuilder(
                 javaExecutable(),
@@ -61,18 +97,7 @@ class BerExcelXmlTransformTest {
 
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(false);
-        Document document = factory.newDocumentBuilder().parse(output.toFile());
-
-        assertThat(document.getElementsByTagName("p").getLength()).isEqualTo(1);
-        assertThat(document.getElementsByTagName("menucascade").getLength())
-                .isEqualTo(1);
-        assertThat(document.getElementsByTagName("uicontrol").getLength())
-                .isEqualTo(1);
-        assertThat(document.getElementsByTagName("xref").getLength())
-                .isEqualTo(1);
-        assertThat(document.getDocumentElement().getTextContent())
-                .contains("Before & after", "Changed & retained")
-                .doesNotContain("as-is", "to-be");
+        return factory.newDocumentBuilder().parse(output.toFile());
     }
 
     @Test
