@@ -17,6 +17,7 @@
 	    <xsl:if test="not($normalizedRegion = ('EU', 'EU_RG', 'US'))">
 	        <xsl:message terminate="yes">잘못된 BER 지역: <xsl:value-of select="$region"/></xsl:message>
 	    </xsl:if>
+	    <xsl:variable name="extracted" as="element(pairs)">
 	    <pairs>
 	        <xsl:attribute name="region" select="$normalizedRegion"/>
 
@@ -27,6 +28,13 @@
 
 	        <xsl:text>&#xA;</xsl:text>
 	    </pairs>
+	    </xsl:variable>
+	    <xsl:sequence select="$extracted"/>
+	    <!-- Keep the ungrouped upload pairs after the batch's temp XML cleanup. -->
+	    <xsl:result-document href="ber-upload-pairs.snapshot" method="xml"
+	        indent="no" omit-xml-declaration="yes">
+	        <xsl:sequence select="$extracted"/>
+	    </xsl:result-document>
 	</xsl:template>
 
 	<xsl:template match="pair">

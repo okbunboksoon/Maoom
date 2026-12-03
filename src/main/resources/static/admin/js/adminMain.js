@@ -3018,16 +3018,32 @@ async function importBerAsisTobeExcel(event){
     setBerAsisTobeImportResult('엑셀을 업로드하는 중입니다.');
 
     try{
-        const response = await fetch('/admin/ber-asis-tobe/import', {
-            method:'POST',
-            headers:{
-                'Accept':'application/json'
-            },
-            body:formData
-        });
+        let response;
+        for(;;){
+            response = await fetch('/admin/ber-asis-tobe/import', {
+                method:'POST',
+                headers:{'Accept':'application/json'},
+                body:formData
+            });
+            if(response.status !== 409){
+                break;
+            }
+            const conflict = await response.json();
+            const changes = conflict.changes.map(change =>
+                change.region + ' / ' + change.row + '행'
+                + '\nAs-is: ' + change.asIs
+                + '\n기존 To-be: ' + change.previousToBe
+                + '\n새 To-be: ' + change.uploadedToBe).join('\n\n');
+            if(!window.confirm('기존 To-be를 변경하시겠습니까?\n\n' + changes)){
+                setBerAsisTobeImportResult('엑셀 업로드를 취소했습니다.');
+                return;
+            }
+            formData.set('confirmation', conflict.confirmation);
+        }
 
         if(!response.ok){
-            throw new Error(await response.text());
+            const error = await response.json().catch(() => ({}));
+            throw new Error(error.message || '엑셀 업로드에 실패했습니다.');
         }
 
         const result = await response.json();

@@ -66,6 +66,12 @@ public class BerAsisTobeAdminService {
     @Transactional
     public BerAsisTobeImportResult importExcel(InputStream excelInput)
             throws IOException {
+        return importExcel(excelInput, null);
+    }
+
+    @Transactional
+    public BerAsisTobeImportResult importExcel(InputStream excelInput, String confirmation)
+            throws IOException {
 
         if(excelInput == null){
             throw new IllegalArgumentException(
@@ -79,6 +85,7 @@ public class BerAsisTobeAdminService {
             FormulaEvaluator evaluator =
                     workbook.getCreationHelper().createFormulaEvaluator();
             Map<String,ImportCandidate> imports = new LinkedHashMap<>();
+            Map<List<String>,ImportCandidate> sentences = new LinkedHashMap<>();
             List<BerAsisTobeImportDetail> details = new ArrayList<>();
             int totalRows = 0;
             int skippedCount = 0;
@@ -120,6 +127,7 @@ public class BerAsisTobeAdminService {
                 }
 
                 totalRows++;
+                BerSentenceInputValidation.check(oldText, newText, rowIndex + 1);
 
                 try{
                     BerAsisTobePair pair = new BerAsisTobePair();
@@ -133,6 +141,11 @@ public class BerAsisTobeAdminService {
                             + "\n"
                             + pair.getHash();
 
+                    var candidate = new ImportCandidate(rowIndex + 1, pair);
+                    var previousSentence = sentences.putIfAbsent(
+                            List.of(pair.getRegion(), pair.getOldText().strip()), candidate);
+                    rejectConflict(previousSentence, candidate);
+                    rejectConflict(imports.get(key), candidate);
                     if(imports.containsKey(key)){
                         skippedCount++;
                         ImportCandidate previous = imports.get(key);
@@ -146,7 +159,9 @@ public class BerAsisTobeAdminService {
 
                     imports.put(
                             key,
-                            new ImportCandidate(rowIndex + 1, pair));
+                            candidate);
+                }catch(UploadConflict error){
+                    throw error;
                 }catch(IllegalArgumentException error){
                     skippedCount++;
                     details.add(new BerAsisTobeImportDetail(
@@ -166,13 +181,11 @@ public class BerAsisTobeAdminService {
             int insertedCount = 0;
             int updatedCount = 0;
             int unchangedCount = 0;
+            Map<ImportCandidate,BerAsisTobePair> existing = checkOverwrite(imports, confirmation);
 
             for(ImportCandidate candidate : imports.values()){
                 BerAsisTobePair pair = candidate.pair();
-                BerAsisTobePair oldValue =
-                        pairMapper.findByRegionAndHash(
-                                pair.getRegion(),
-                                pair.getHash());
+                BerAsisTobePair oldValue = existing.get(candidate);
 
                 if(oldValue == null){
                     pairMapper.upsert(pair);
@@ -204,6 +217,66 @@ public class BerAsisTobeAdminService {
                     skippedCount,
                     details);
         }
+    }
+
+    private static void rejectConflict(ImportCandidate previous, ImportCandidate current) {
+        if(previous != null && !previous.pair().getNewText().equals(current.pair().getNewText())){
+            throw new UploadConflict(current.pair().getRegion() + " 지역의 "
+                    + previous.excelRowNumber() + "행과 " + current.excelRowNumber()
+                    + "행의 To-be가 충돌하여 파일 반영을 취소했습니다.\n"
+                    + "As-is: " + current.pair().getOldText() + "\n"
+                    + previous.excelRowNumber() + "행: " + previous.pair().getNewText() + "\n"
+                    + current.excelRowNumber() + "행: " + current.pair().getNewText());
+        }
+    }
+
+    private static final class UploadConflict extends IllegalArgumentException {
+        UploadConflict(String message) {
+            super(message);
+        }
+    }
+
+    public record UploadChange(int row, String region, String asIs, String previousToBe, String uploadedToBe) {}
+
+    public static final class UploadConfirmationRequired extends RuntimeException {
+        public final String confirmation;
+        public final List<UploadChange> changes;
+
+        UploadConfirmationRequired(String confirmation, List<UploadChange> changes) {
+            super("기존 To-be 변경 확인이 필요합니다.");
+            this.confirmation = confirmation;
+            this.changes = List.copyOf(changes);
+        }
+    }
+
+    private Map<ImportCandidate,BerAsisTobePair> checkOverwrite(
+            Map<String,ImportCandidate> imports, String confirmation) {
+        java.security.MessageDigest digest;
+        try {
+            digest = java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException error) {
+            throw new IllegalStateException(error);
+        }
+        var existing = new LinkedHashMap<ImportCandidate,BerAsisTobePair>();
+        var changes = new ArrayList<UploadChange>();
+        for (var candidate : imports.values()) {
+            var pair = candidate.pair();
+            var current = pairMapper.findByRegionAndHash(pair.getRegion(), pair.getHash());
+            existing.put(candidate, current);
+            for (String value : new String[]{pair.getRegion(), pair.getHash(), pair.getOldText(),
+                    pair.getNewText(), current == null ? null : current.getNewText()}) {
+                BerAsisTobeSentenceImportService.addConfirmationValue(digest, value);
+            }
+            if (current != null && !Objects.equals(current.getNewText(), pair.getNewText())) {
+                changes.add(new UploadChange(candidate.excelRowNumber(), pair.getRegion(),
+                        pair.getOldText(), current.getNewText(), pair.getNewText()));
+            }
+        }
+        String expected = java.util.HexFormat.of().formatHex(digest.digest());
+        if (!changes.isEmpty() && !expected.equals(confirmation)) {
+            throw new UploadConfirmationRequired(expected, changes);
+        }
+        return existing;
     }
 
     private Sheet findImportSheet(Workbook workbook) {

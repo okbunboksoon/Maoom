@@ -96,9 +96,18 @@ public class BerAsisTobeSentenceImportService {
             String region,
             MultipartFile file,
             String userId) {
+        return importSentenceExcel(region, file, userId, null);
+    }
+
+    public BerAsisTobeSentenceImportResult importSentenceExcel(
+            String region, MultipartFile file, String userId, String confirmation) {
 
         String normalizedRegion = normalizeRegion(region);
         validateFile(file);
+        BerSentenceWorkbook workbook = isXlsx(file) ? readCandidates(file, true) : null;
+        if(workbook == null){
+            BerSentenceInputValidation.checkExcelXml(file);
+        }
 
         Path workDirectory = createWorkDirectory(normalizedRegion, userId);
         Long logId = logService.start(
@@ -115,7 +124,9 @@ public class BerAsisTobeSentenceImportService {
             Files.createDirectories(workDirectory.resolve("topics"));
             Path uploadFile = workDirectory.resolve("temp")
                     .resolve("excel.xml");
-            try(InputStream input = file.getInputStream()){
+            if(workbook != null){
+                workbook.writeBatchInput(uploadFile);
+            }else try(InputStream input = file.getInputStream()){
                 Files.copy(
                         input,
                         uploadFile,
@@ -131,14 +142,16 @@ public class BerAsisTobeSentenceImportService {
             }
 
             List<BerAsisTobePair> pairs;
-            try(InputStream input = Files.newInputStream(resultXml)){
-                pairs = seedService.readPairs(normalizedRegion, input);
+            Path extractedPairs = workDirectory.resolve("temp/ber-upload-pairs.snapshot");
+            try(InputStream input = Files.newInputStream(extractedPairs)){
+                pairs = uniqueUploadPairs(seedService.readPairs(normalizedRegion, input));
             }
             if(pairs.isEmpty()){
                 throw new IllegalArgumentException(
                         "배치 결과 XML에 반영할 BER 데이터가 없습니다.");
             }
 
+            requireOverwriteConfirmation(normalizedRegion, pairs, confirmation);
             ensureBackupTables();
             Long backupId = createBackup(
                     normalizedRegion,
@@ -161,6 +174,9 @@ public class BerAsisTobeSentenceImportService {
                     counts.updatedCount(),
                     counts.unchangedCount(),
                     counts.skippedCount());
+        }catch(OverwriteConfirmationRequired exception){
+            logService.fail(logId, exception);
+            throw exception;
         }catch(Exception exception){
             logService.fail(logId, exception);
             if(exception instanceof RuntimeException runtimeException){
@@ -170,6 +186,64 @@ public class BerAsisTobeSentenceImportService {
                     "As-is/To-be 엑셀 반영 중 오류가 발생했습니다: "
                     + exception.getMessage(),
                     exception);
+        }
+    }
+
+    static List<BerAsisTobePair> uniqueUploadPairs(List<BerAsisTobePair> pairs) {
+        var byHash = new java.util.LinkedHashMap<String, BerAsisTobePair>();
+        for (BerAsisTobePair pair : pairs) {
+            BerAsisTobePair first = byHash.putIfAbsent(pair.getHash(), pair);
+            if (first != null && !first.getNewText().equals(pair.getNewText())) {
+                throw new IllegalArgumentException("같은 As-is에 서로 다른 To-be가 있어 반영을 취소했습니다."
+                        + "\nAs-is: " + pair.getOldText()
+                        + "\nTo-be 1: " + first.getNewText()
+                        + "\nTo-be 2: " + pair.getNewText());
+            }
+        }
+        return List.copyOf(byHash.values());
+    }
+
+    public record OverwriteChange(String asIs, String previousToBe, String uploadedToBe) {}
+
+    public static final class OverwriteConfirmationRequired extends RuntimeException {
+        public final String confirmation;
+        public final List<OverwriteChange> changes;
+
+        OverwriteConfirmationRequired(String confirmation, List<OverwriteChange> changes) {
+            super("기존 To-be 변경 확인이 필요합니다.");
+            this.confirmation = confirmation;
+            this.changes = List.copyOf(changes);
+        }
+    }
+
+    private void requireOverwriteConfirmation(
+            String region, List<BerAsisTobePair> pairs, String confirmation)
+            throws java.security.NoSuchAlgorithmException {
+        var changes = new java.util.ArrayList<OverwriteChange>();
+        var digest = java.security.MessageDigest.getInstance("SHA-256");
+        addConfirmationValue(digest, region);
+        for (BerAsisTobePair pair : pairs) {
+            BerAsisTobePair current = pairMapper.findByRegionAndHash(region, pair.getHash());
+            addConfirmationValue(digest, pair.getHash());
+            addConfirmationValue(digest, pair.getOldText());
+            addConfirmationValue(digest, pair.getNewText());
+            addConfirmationValue(digest, current == null ? null : current.getNewText());
+            if (current != null && !java.util.Objects.equals(current.getNewText(), pair.getNewText())) {
+                changes.add(new OverwriteChange(pair.getOldText(), current.getNewText(), pair.getNewText()));
+            }
+        }
+        String expected = java.util.HexFormat.of().formatHex(digest.digest());
+        if (!changes.isEmpty() && !expected.equals(confirmation)) {
+            throw new OverwriteConfirmationRequired(expected, changes);
+        }
+    }
+
+    static void addConfirmationValue(java.security.MessageDigest digest, String value) {
+        byte[] bytes = value == null ? null : value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        digest.update(java.nio.ByteBuffer.allocate(Integer.BYTES)
+                .putInt(bytes == null ? -1 : bytes.length).array());
+        if (bytes != null) {
+            digest.update(bytes);
         }
     }
 
@@ -190,17 +264,42 @@ public class BerAsisTobeSentenceImportService {
 
     private void validateFile(MultipartFile file) {
         if(file == null || file.isEmpty()){
-            throw new IllegalArgumentException(
-                    "As-is/To-be 엑셀 XML 파일을 선택해 주세요.");
+            throw new IllegalArgumentException("As-is/To-be 파일을 선택해 주세요.");
         }
 
         String name = file.getOriginalFilename() == null
                 ? ""
                 : file.getOriginalFilename().toLowerCase(Locale.ROOT);
-        if(!name.endsWith(".xml")){
+        if(!name.endsWith(".xml") && !isXlsx(file)){
             throw new IllegalArgumentException(
-                    "현재 As-is/To-be 반영은 Excel XML(.xml) 파일만 지원합니다.");
+                    "XLSX(.xlsx) 또는 Excel XML(.xml) 파일을 선택해 주세요.");
         }
+    }
+
+    public record WorkbookPreview(String region, String sheetName, int candidateCount, int skippedCount) {}
+
+    public WorkbookPreview previewWorkbook(String region, MultipartFile file) {
+        String normalizedRegion = normalizeRegion(region);
+        validateFile(file);
+        if(!isXlsx(file)){
+            throw new IllegalArgumentException("미리보기는 XLSX 파일을 지원합니다.");
+        }
+        BerSentenceWorkbook workbook = readCandidates(file, false);
+        return new WorkbookPreview(normalizedRegion, BerSentenceWorkbook.SHEET_NAME,
+                workbook.pairs().size(), workbook.skippedCount());
+    }
+
+    private BerSentenceWorkbook readCandidates(MultipartFile file, boolean validateNumbers) {
+        BerSentenceWorkbook workbook = BerSentenceWorkbook.read(file, validateNumbers);
+        if(workbook.pairs().isEmpty()){
+            throw new IllegalArgumentException("반영 후보가 없습니다. sentence와 to-be 값을 확인해 주세요.");
+        }
+        return workbook;
+    }
+
+    private boolean isXlsx(MultipartFile file) {
+        String name = file.getOriginalFilename();
+        return name != null && name.toLowerCase(Locale.ROOT).endsWith(".xlsx");
     }
 
     private Path createWorkDirectory(String region, String userId) {

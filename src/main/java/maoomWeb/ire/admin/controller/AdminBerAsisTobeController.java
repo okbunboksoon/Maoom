@@ -35,7 +35,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.multipart.MultipartFile;
 
-import maoomWeb.ire.user.dto.BerAsisTobeImportResult;
 import maoomWeb.ire.user.dto.BerAsisTobePair;
 import maoomWeb.ire.user.dto.BerAsisTobeSentenceImportResult;
 import maoomWeb.ire.user.service.BerAsisTobeAdminService;
@@ -86,15 +85,23 @@ public class AdminBerAsisTobeController {
     @PreAuthorize("hasAnyRole('ADMIN', 'DB_EDITOR')")
     @PostMapping("/admin/ber-asis-tobe/import")
     @ResponseBody
-    public BerAsisTobeImportResult importExcel(
-            @RequestParam("file") MultipartFile file)
+    public ResponseEntity<?> importExcel(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "confirmation", required = false) String confirmation)
             throws IOException {
-        if(file == null || file.isEmpty()){
-            throw new IllegalArgumentException(
-                    "업로드할 엑셀 파일을 선택해 주세요.");
+        try {
+            if(file == null || file.isEmpty()){
+                throw new IllegalArgumentException("업로드할 엑셀 파일을 선택해 주세요.");
+            }
+            try (var input = file.getInputStream()) {
+                return ResponseEntity.ok(adminService.importExcel(input, confirmation));
+            }
+        } catch (BerAsisTobeAdminService.UploadConfirmationRequired exception) {
+            return ResponseEntity.status(409).body(Map.of(
+                    "confirmation", exception.confirmation, "changes", exception.changes));
+        } catch (IllegalArgumentException exception) {
+            return ResponseEntity.badRequest().body(Map.of("message", exception.getMessage()));
         }
-
-        return adminService.importExcel(file.getInputStream());
     }
 
     @PreAuthorize("hasAnyRole('ADMIN', 'DB_EDITOR')")
@@ -109,6 +116,7 @@ public class AdminBerAsisTobeController {
     public ResponseEntity<?> importSentenceExcel(
             @RequestParam("region") String region,
             @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "confirmation", required = false) String confirmation,
             Authentication authentication) {
 
         String userId = authentication == null
@@ -120,11 +128,29 @@ public class AdminBerAsisTobeController {
                     sentenceImportService.importSentenceExcel(
                             region,
                             file,
-                            userId);
+                            userId,
+                            confirmation);
             return ResponseEntity.ok(result);
+        }catch(BerAsisTobeSentenceImportService.OverwriteConfirmationRequired exception){
+            return ResponseEntity.status(409).body(Map.of(
+                    "confirmation", exception.confirmation,
+                    "changes", exception.changes));
         }catch(IllegalArgumentException exception){
             return ResponseEntity.badRequest()
                     .body(Map.of("message", exception.getMessage()));
+        }
+    }
+
+    @PreAuthorize("hasAnyRole('ADMIN', 'DB_EDITOR')")
+    @PostMapping("/admin/ber-asis-tobe/sentence-import/preview")
+    @ResponseBody
+    public ResponseEntity<?> previewSentenceWorkbook(
+            @RequestParam("region") String region,
+            @RequestParam("file") MultipartFile file) {
+        try {
+            return ResponseEntity.ok(sentenceImportService.previewWorkbook(region, file));
+        } catch (IllegalArgumentException exception) {
+            return ResponseEntity.badRequest().body(Map.of("message", exception.getMessage()));
         }
     }
 

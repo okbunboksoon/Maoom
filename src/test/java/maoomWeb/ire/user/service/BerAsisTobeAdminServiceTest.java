@@ -31,8 +31,16 @@ class BerAsisTobeAdminServiceTest {
         BerAsisTobeAdminService service =
                 new BerAsisTobeAdminService(mapper);
 
+        byte[] bytes = workbookBytes();
+        var pending = org.junit.jupiter.api.Assertions.assertThrows(
+                BerAsisTobeAdminService.UploadConfirmationRequired.class,
+                () -> service.importExcel(new ByteArrayInputStream(bytes)));
+        assertThat(pending.changes).containsExactly(
+                new BerAsisTobeAdminService.UploadChange(3, "US", "old", "before", "after"));
+        assertThat(mapper.findByRegionAndHash("EU", "NEW")).isNull();
+        assertThat(mapper.findByRegionAndHash("US", "UPDATE").getNewText()).isEqualTo("before");
         BerAsisTobeImportResult result =
-                service.importExcel(new ByteArrayInputStream(workbookBytes()));
+                service.importExcel(new ByteArrayInputStream(bytes), pending.confirmation);
 
         assertThat(result.insertedCount()).isEqualTo(2);
         assertThat(result.updatedCount()).isEqualTo(1);
@@ -58,7 +66,7 @@ class BerAsisTobeAdminServiceTest {
 
             createRow(sheet, 1, "EU", "EXISTING", "old", "same");
             createRow(sheet, 2, "US", "UPDATE", "old", "after");
-            createRow(sheet, 3, "EU", "NEW", "old", "new");
+            createRow(sheet, 3, "EU", "NEW", "another old sentence", "new");
             createRow(sheet, 4, "EU_RG", "RG_NEW", "old", "rg new");
             createRow(sheet, 5, "KR", "BAD", "old", "new");
 

@@ -198,6 +198,8 @@ class BerExcelXmlTransformTest {
                 .withFailMessage(processOutput)
                 .isZero();
 
+        assertThat(Files.readString(tempDirectory.resolve("ber-upload-pairs.snapshot")))
+                .isEqualTo(Files.readString(output));
         return DocumentBuilderFactory.newInstance()
                 .newDocumentBuilder()
                 .parse(output.toFile());
