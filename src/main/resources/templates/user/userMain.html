@@ -299,7 +299,6 @@ launcherGuideLink.addEventListener('click', function(event){
  * - G-OMS 접속: G-OMS Webtop을 새 창으로 열어 기존 폴더 탐색과 Export를 사용한다.
  */
 const launcherMenus = [
-    /**
     {
         title:'G-OMS 접속',
         description:'GOMS 접속, EXPORT는 안됨 다른 도메인 보호 정책',
@@ -307,7 +306,6 @@ const launcherMenus = [
         icon:'fa-folder-tree',
         action:openGomsTree
     },
-        **/
     {
         title:'PDF 리뷰',
         description:'PDF 검토 및 실시간 댓글 관리',
@@ -350,6 +348,7 @@ const launcherMenus = [
         icon:'fa-language',
         action:openMultilingualPopup
     },
+    /**
     {
         title:'QSG',
         description:'영문 QSG 다국어별 변환',
@@ -357,6 +356,7 @@ const launcherMenus = [
         icon:'fa-book-open',
         action:openQsgPopup
     },
+        **/
     {
         title:'제품사양서 비교',
         description:'제품 사양서 차이 비교',
@@ -984,7 +984,7 @@ function openAutoCountingPopup(){
     openPopupWindow(
         '/pdf/auto-counting',
         'autoCountingPopup',
-        popupWindowOptions(900, 1350, 4)
+        popupWindowOptions(900, 1200, 4)
     );
 }
 
@@ -1013,7 +1013,7 @@ function openPdfTextSearchPopup(){
     openPopupWindow(
         '/pdf/text-search',
         'pdfTextSearchPopup',
-        popupWindowOptions(1180, 760, 6)
+        popupWindowOptions(1180, 640, 6)
     );
 }
 
